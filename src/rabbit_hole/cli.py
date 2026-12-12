@@ -11,6 +11,7 @@ from typing import Sequence
 from . import __app_name__, __version__
 from .corpus import load_corpus
 from .engine import RabbitHoleEngine
+from .indexer import scan_folder
 from .mcp_server import serve_stdio
 from .policy import PolicyViolation, build_action_intent, verify_and_write_bytes
 from .reports import render_report
@@ -22,26 +23,29 @@ DEMO_QUESTION = (
 )
 
 
-def _make_common_parser() -> argparse.ArgumentParser:
+def _make_common_parser(*, suppress_defaults: bool = False) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--config", type=Path, default=None, help="Path to custom JSON config or corpus file.")
-    common.add_argument("--output", "-o", type=Path, default=None, help="Write report to a contained file path.")
+    missing = argparse.SUPPRESS if suppress_defaults else None
+    false_default = argparse.SUPPRESS if suppress_defaults else False
+    common.add_argument("--config", type=Path, default=missing, help="Path to JSON config, corpus JSON file, or local source folder.")
+    common.add_argument("--output", "-o", type=Path, default=missing, help="Write report to a contained file path.")
     common.add_argument(
         "--format",
         "-f",
         choices=["text", "json", "jsonld", "markdown", "html"],
-        default="text",
+        default=argparse.SUPPRESS if suppress_defaults else "text",
         help="Output format (default: text).",
     )
-    common.add_argument("--verbose", "-v", action="store_true", help="Include character-span and RRF details.")
-    common.add_argument("--quiet", "-q", action="store_true", help="Suppress non-essential chatter.")
-    common.add_argument("--dry-run", action="store_true", help="Preview actions without writing files.")
-    common.add_argument("--no-color", action="store_true", help="Disable ANSI color codes.")
+    common.add_argument("--verbose", "-v", action="store_true", default=false_default, help="Include character-span and RRF details.")
+    common.add_argument("--quiet", "-q", action="store_true", default=false_default, help="Suppress non-essential chatter.")
+    common.add_argument("--dry-run", action="store_true", default=false_default, help="Preview actions without writing files.")
+    common.add_argument("--no-color", action="store_true", default=false_default, help="Disable ANSI color codes.")
     return common
 
 
 def build_parser() -> argparse.ArgumentParser:
     common = _make_common_parser()
+    sub_common = _make_common_parser(suppress_defaults=True)
     parser = argparse.ArgumentParser(
         prog="rabbit",
         parents=[common],
@@ -51,39 +55,46 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
 
-    sub.add_parser("doctor", parents=[common], help="Verify SQLite FTS5, corpus integrity, and safety policy.")
-    sub.add_parser("demo", parents=[common], help="Run the 24-abstract benchmark investigation.")
+    sub.add_parser("doctor", parents=[sub_common], help="Verify SQLite FTS5, corpus integrity, and safety policy.")
+    sub.add_parser("demo", parents=[sub_common], help="Run the 24-abstract benchmark investigation.")
 
-    p_inspect = sub.add_parser("inspect", parents=[common], help="Inspect corpus documents or a specific DOC-ID.")
+    p_inspect = sub.add_parser("inspect", parents=[sub_common], help="Inspect corpus documents or a specific DOC-ID.")
     p_inspect.add_argument("doc_id", nargs="?", default=None, help="Optional document ID (e.g., DOC-01).")
 
-    p_ask = sub.add_parser("ask", parents=[common], help="Build a Burrow Map prerequisite DAG for a question.")
+    p_index = sub.add_parser("index", parents=[sub_common], help="Scan a local folder of .bib, .md, and .pdf files into FTS5.")
+    p_index.add_argument("folder", type=Path, help="Folder containing BibTeX, Markdown notes, and optional PDFs.")
+    p_index.add_argument("--db", type=Path, default=None, help="SQLite database path to persist the index.")
+    p_index.add_argument("--include-benchmark", action="store_true", help="Keep the bundled benchmark corpus alongside local docs.")
+    p_index.add_argument("--no-pdf", action="store_true", help="Skip PDF files instead of using optional extractors.")
+    p_index.add_argument("--no-recursive", action="store_true", help="Only scan the top-level folder.")
+
+    p_ask = sub.add_parser("ask", parents=[sub_common], help="Build a Burrow Map prerequisite DAG for a question.")
     p_ask.add_argument("question", help="Research question to decompose.")
     p_ask.add_argument("--budget-hops", type=int, default=4, help="Maximum retrieval hops (default: 4).")
     p_ask.add_argument("--budget-queries", type=int, default=8, help="Maximum query calls (default: 8).")
     p_ask.add_argument("--date-min", type=int, default=2020, help="Minimum publication year (default: 2020).")
     p_ask.add_argument("--date-max", type=int, default=2026, help="Maximum publication year (default: 2026).")
 
-    p_expand = sub.add_parser("expand", parents=[common], help="Expand a single subquestion node (default: Q1).")
+    p_expand = sub.add_parser("expand", parents=[sub_common], help="Expand a single subquestion node (default: Q1).")
     p_expand.add_argument("question", help="Research question.")
     p_expand.add_argument("--qid", default="Q1", help="Subquestion ID to expand (default: Q1).")
 
-    p_trace = sub.add_parser("trace", parents=[common], help="Run full budgeted RRF retrieval and cluster binding.")
+    p_trace = sub.add_parser("trace", parents=[sub_common], help="Run full budgeted RRF retrieval and cluster binding.")
     p_trace.add_argument("question", help="Research question to trace.")
     p_trace.add_argument("--budget-hops", type=int, default=4, help="Maximum retrieval hops (default: 4).")
 
-    p_prune = sub.add_parser("prune", parents=[common], help="Score frontier subquestions by Expected Information Gain.")
+    p_prune = sub.add_parser("prune", parents=[sub_common], help="Score frontier subquestions by Expected Information Gain.")
     p_prune.add_argument("question", help="Research question.")
 
-    p_verify = sub.add_parser("verify", parents=[common], help="Verify exact char spans, DAG acyclicity, and retractions.")
+    p_verify = sub.add_parser("verify", parents=[sub_common], help="Verify exact char spans, DAG acyclicity, and retractions.")
     p_verify.add_argument("question", nargs="?", default=DEMO_QUESTION, help="Research question to verify.")
 
-    p_export = sub.add_parser("export", parents=[common], help="Export Rabbit Receipts (defaults to jsonld).")
+    p_export = sub.add_parser("export", parents=[sub_common], help="Export Rabbit Receipts (defaults to jsonld).")
     p_export.add_argument("question", nargs="?", default=DEMO_QUESTION, help="Research question to export.")
 
-    sub.add_parser("mcp", parents=[common], help="Start stdio MCP 2026 JSON-RPC 2.0 server.")
+    sub.add_parser("mcp", parents=[sub_common], help="Start stdio MCP 2026 JSON-RPC 2.0 server.")
 
-    p_host = sub.add_parser("install-host", parents=[common], help="Generate host integration config snippet.")
+    p_host = sub.add_parser("install-host", parents=[sub_common], help="Generate host integration config snippet.")
     p_host.add_argument("host", choices=["claude", "antigravity", "codex"], help="Target host platform.")
 
     return parser
@@ -95,14 +106,17 @@ def _load_engine(config_path: Path | None) -> RabbitHoleEngine:
     if config_path is not None:
         if not config_path.exists():
             raise FileNotFoundError(f"Config or corpus file not found: {config_path}")
-        raw = json.loads(config_path.read_text(encoding="utf-8"))
-        if isinstance(raw, list):
+        if config_path.is_dir() or config_path.suffix.lower() in {".bib", ".md", ".markdown", ".pdf"}:
             corpus_path = config_path
-        elif isinstance(raw, dict):
-            if "corpus_path" in raw and raw["corpus_path"]:
-                corpus_path = Path(raw["corpus_path"])
-            if "db_path" in raw and raw["db_path"]:
-                db_path = Path(raw["db_path"])
+        else:
+            raw = json.loads(config_path.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                corpus_path = config_path
+            elif isinstance(raw, dict):
+                if "corpus_path" in raw and raw["corpus_path"]:
+                    corpus_path = Path(raw["corpus_path"])
+                if "db_path" in raw and raw["db_path"]:
+                    db_path = Path(raw["db_path"])
     corpus = load_corpus(corpus_path)
     store = BurrowStore(db_path)
     return RabbitHoleEngine(corpus=corpus, store=store)
@@ -194,6 +208,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             for row in summary:
                 flag = " [RETRACTED]" if row["retracted"] else ""
                 lines.append(f"  {row['doc_id']} ({row['year']}) [{row['domain']}/{row['regime']}]{flag} {row['title']}")
+            return _emit("\n".join(lines), args)
+
+        if args.command == "index":
+            if not args.folder.is_dir():
+                print(f"Folder not found: {args.folder}", file=sys.stderr)
+                return 2
+            documents = scan_folder(
+                args.folder,
+                recursive=not args.no_recursive,
+                include_pdf=not args.no_pdf,
+            )
+            indexed_documents = list(engine.corpus) + documents if args.include_benchmark else documents
+            if args.db is not None:
+                engine.store.close()
+                engine.store = BurrowStore(args.db)
+            count = engine.store.index_corpus(indexed_documents)
+            summary = [
+                {
+                    "doc_id": doc.doc_id,
+                    "doi": doc.doi,
+                    "year": doc.year,
+                    "domain": doc.domain,
+                    "title": doc.title,
+                }
+                for doc in indexed_documents
+            ]
+            if args.format == "json":
+                return _emit(
+                    json.dumps(
+                        {
+                            "folder": str(args.folder),
+                            "documents_indexed": count,
+                            "documents": summary,
+                        },
+                        indent=2,
+                    ),
+                    args,
+                )
+            lines = [f"Indexed {count} document(s) from {args.folder}:"]
+            for row in summary:
+                doi = row["doi"] or "no-doi"
+                lines.append(f"  {row['doc_id']} ({row['year']}) [{row['domain']}] {doi} {row['title']}")
             return _emit("\n".join(lines), args)
 
         if args.command == "demo":

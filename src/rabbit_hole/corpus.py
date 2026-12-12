@@ -423,9 +423,38 @@ BENCHMARK_CORPUS: list[CorpusDocument] = [
 
 
 def load_corpus(corpus_path: Path | None = None) -> list[CorpusDocument]:
-    """Load the bundled 24-abstract benchmark corpus or a user-supplied JSON file."""
+    """Load the bundled 24-abstract benchmark corpus, a JSON file, or a local folder."""
     if corpus_path is None:
         return list(BENCHMARK_CORPUS)
+
+    corpus_path = Path(corpus_path)
+    if corpus_path.is_dir():
+        from .indexer import scan_folder
+
+        docs = scan_folder(corpus_path)
+        if not docs:
+            raise ValueError(f"No .bib, .md, or .pdf documents found in folder: {corpus_path}")
+        return docs
+
+    suffix = corpus_path.suffix.lower()
+    if suffix == ".bib":
+        from .indexer import parse_bibtex_file
+
+        docs = parse_bibtex_file(corpus_path)
+        if not docs:
+            raise ValueError(f"No BibTeX entries found in: {corpus_path}")
+        return docs
+    if suffix in {".md", ".markdown"}:
+        from .indexer import parse_markdown_file
+
+        return [parse_markdown_file(corpus_path)]
+    if suffix == ".pdf":
+        from .indexer import parse_pdf_file
+
+        document = parse_pdf_file(corpus_path)
+        if document is None:
+            raise ValueError(f"No PDF extractor available for: {corpus_path}")
+        return [document]
 
     raw = json.loads(corpus_path.read_text(encoding="utf-8"))
     if not isinstance(raw, list):

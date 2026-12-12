@@ -72,32 +72,61 @@ class BurrowStore:
             """
         )
         try:
-            cur.execute(
-                """
-                CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
-                    doc_id UNINDEXED,
-                    title,
-                    domain,
-                    regime,
-                    moderator,
-                    abstract
-                )
-                """
-            )
+            self._create_fts_table(cur)
+            columns = {row[1] for row in cur.execute("PRAGMA table_info(documents_fts)").fetchall()}
+            if "doi" not in columns or "year" not in columns:
+                cur.execute("DROP TABLE documents_fts")
+                self._create_fts_table(cur)
+                rows = cur.execute(
+                    """
+                    SELECT doc_id, doi, title, domain, regime, moderator, abstract, year
+                    FROM documents
+                    """
+                ).fetchall()
+                for row in rows:
+                    cur.execute(
+                        """
+                        INSERT INTO documents_fts (doc_id, doi, title, domain, regime, moderator, abstract, year)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        tuple(row),
+                    )
         except sqlite3.OperationalError:
             self._fts5_available = False
         self.conn.commit()
 
+    @staticmethod
+    def _create_fts_table(cur: sqlite3.Cursor) -> None:
+        cur.execute(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+                doc_id UNINDEXED,
+                doi,
+                title,
+                domain,
+                regime,
+                moderator,
+                abstract,
+                year
+            )
+            """
+        )
+
     def close(self) -> None:
         self.conn.close()
 
-    def index_corpus(self, docs: list[CorpusDocument]) -> int:
+    def index_corpus(self, docs: list[CorpusDocument], *, replace: bool = True) -> int:
         """Index documents into both relational table and FTS5 virtual table."""
         cur = self.conn.cursor()
-        cur.execute("DELETE FROM documents")
-        if self._fts5_available:
-            cur.execute("DELETE FROM documents_fts")
+        if replace:
+            cur.execute("DELETE FROM documents")
+            if self._fts5_available:
+                cur.execute("DELETE FROM documents_fts")
         for doc in docs:
+            if not replace:
+                cur.execute("DELETE FROM documents WHERE doc_id = ?", (doc.doc_id,))
+                if self._fts5_available:
+                    cur.execute("DELETE FROM documents_fts WHERE doc_id = ?", (doc.doc_id,))
             cur.execute(
                 """
                 INSERT INTO documents (
@@ -120,13 +149,49 @@ class BurrowStore:
             if self._fts5_available:
                 cur.execute(
                     """
-                    INSERT INTO documents_fts (doc_id, title, domain, regime, moderator, abstract)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO documents_fts (doc_id, doi, title, domain, regime, moderator, abstract, year)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (doc.doc_id, doc.title, doc.domain, doc.regime, doc.moderator, doc.abstract),
+                    (
+                        doc.doc_id,
+                        doc.doi,
+                        doc.title,
+                        doc.domain,
+                        doc.regime,
+                        doc.moderator,
+                        doc.abstract,
+                        doc.year,
+                    ),
                 )
         self.conn.commit()
         return len(docs)
+
+    def add_documents(self, docs: list[CorpusDocument]) -> int:
+        """Append or upsert documents without clearing the existing corpus index."""
+        return self.index_corpus(docs, replace=False)
+
+    def index_folder(
+        self,
+        folder: str | Path,
+        *,
+        recursive: bool = True,
+        include_pdf: bool = True,
+        replace: bool = False,
+    ) -> list[CorpusDocument]:
+        """Scan a local folder and upsert its BibTeX, Markdown, and PDF records."""
+        from .indexer import scan_folder
+
+        documents = scan_folder(folder, recursive=recursive, include_pdf=include_pdf)
+        self.index_corpus(documents, replace=replace)
+        return documents
+
+    def reset_corpus(self) -> None:
+        """Remove all indexed documents from the relational and FTS5 tables."""
+        cur = self.conn.cursor()
+        cur.execute("DELETE FROM documents")
+        if self._fts5_available:
+            cur.execute("DELETE FROM documents_fts")
+        self.conn.commit()
 
     def search_bm25(
         self,

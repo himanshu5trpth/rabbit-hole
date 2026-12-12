@@ -93,7 +93,16 @@ rabbit demo --format html --output dossier.html
 # Trace a custom question and verify exact character spans
 rabbit trace "Does sparse retrieval improve precision across edge and GPU regimes?"
 rabbit verify
+
+# Scan local BibTeX, Markdown notes, and optional PDFs into an FTS5 index
+rabbit index ./notes --db burrow.db
 ```
+
+## Local folder indexing
+
+`rabbit index <folder>` scans recursively for `.bib`, `.md`, and `.pdf` files and writes them into the SQLite FTS5 corpus index. BibTeX entries are parsed into one document per entry with title, DOI, year, and abstract metadata. Markdown notes use YAML frontmatter plus body text, and metadata is recovered from DOI and year patterns when frontmatter is absent. PDF text extraction is optional: it uses `pypdf`/`PyPDF2` when installed, otherwise the `pdftotext` binary, and skips PDFs when neither is available. No third-party dependency is required.
+
+Use `--include-benchmark` to keep the bundled 24 abstracts alongside local documents, `--no-pdf` to skip PDFs, and `--no-recursive` for top-level scans only. A folder can also be passed directly as `--config PATH` to run retrieval over local notes.
 
 ## Detailed workflow
 
@@ -115,6 +124,7 @@ Global options: `--help`, `--version`, `--config PATH`, `--output PATH`, `--form
 | `doctor` | Verify SQLite FTS5, 24-abstract corpus, and safety policy |
 | `demo` | Run the 24-abstract benchmark investigation |
 | `inspect [DOC_ID]` | List corpus abstracts or inspect a single document |
+| `index <folder>` | Scan local `.bib`, `.md`, and optional `.pdf` files into FTS5 |
 | `ask "<question>"` | Build a Burrow Map prerequisite DAG |
 | `expand "<question>" --qid Q1` | Expand a single subquestion node |
 | `trace "<question>"` | Run budgeted RRF retrieval and bind EvidenceClusters |
